@@ -1,11 +1,11 @@
 # Ralph Fix Plan — Atlas Backend Test Coverage
 
 ## High Priority
-- [ ] Set up Jest + ts-jest infrastructure (jest.config, tsconfig for tests)
-- [ ] Add test suite for auth routes (register, login, me) — mock Prisma + bcrypt + JWT
+- [x] Set up Jest + ts-jest infrastructure (jest.config, tsconfig for tests)
+- [x] Add test suite for auth routes (register, login, me) — mock Prisma + bcrypt + JWT
 - [ ] Add test suite for drafts routes (CRUD + generate/regenerate) — mock Prisma + OpenAI
 - [ ] Add test suite for voice routes (profile CRUD, references, blends) — mock Prisma
-- [ ] Add test suite for auth middleware (JWT verification, req.userId injection)
+- [x] Add test suite for auth middleware (JWT verification, req.userId injection)
 
 ## Medium Priority
 - [ ] Add test suite for analytics routes (summary, learning-log, engagement, team) — mock Prisma
