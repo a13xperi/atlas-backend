@@ -1,0 +1,10 @@
+{
+    "timestamp": "2026-03-27T14:20:00+00:00",
+    "loop_count": 9,
+    "calls_made_this_hour": 9,
+    "max_calls_per_hour": 100,
+    "last_action": "failed",
+    "status": "error",
+    "exit_reason": "",
+    "next_reset": "16:20:00"
+}
