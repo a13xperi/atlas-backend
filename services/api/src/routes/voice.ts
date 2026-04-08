@@ -424,15 +424,71 @@ voiceRouter.post("/calibrate", async (req: AuthRequest, res) => {
   }
 });
 
+// Helper: convert camelCase dimension key to human-readable label
+function dimensionLabel(key: string): string {
+  return key.replace(/([A-Z])/g, " $1").toLowerCase().trim();
+}
+
+// Helper: determine trend direction from correlation + impact
+function deriveTrend(impact: string, correlation: number): "improving" | "declining" | "stable" {
+  if (Math.abs(correlation) < 0.15) return "stable";
+  return impact === "positive" ? "improving" : "declining";
+}
+
+// Helper: build top-performing and under-performing dimension lists
+function categoriseDimensions(scores: Array<{ dimension: string; correlation: number; impact: string }>) {
+  const topPerforming = scores
+    .filter((d) => d.impact === "positive" && Math.abs(d.correlation) >= 0.2)
+    .map((d) => dimensionLabel(d.dimension));
+
+  const underPerforming = scores
+    .filter((d) => d.impact === "negative" && Math.abs(d.correlation) >= 0.2)
+    .map((d) => dimensionLabel(d.dimension));
+
+  return { topPerforming, underPerforming };
+}
+
+// Helper: generate a one-line summary from dimension scores
+export function generateInsightsSummary(
+  scores: Array<{ dimension: string; correlation: number; impact: string }>,
+): string {
+  const top = scores
+    .filter((d) => d.impact === "positive" && Math.abs(d.correlation) >= 0.2)
+    .slice(0, 3)
+    .map((d) => dimensionLabel(d.dimension));
+
+  const bottom = scores
+    .filter((d) => d.impact === "negative" && Math.abs(d.correlation) >= 0.2)
+    .slice(0, 2)
+    .map((d) => dimensionLabel(d.dimension));
+
+  if (top.length === 0 && bottom.length === 0) {
+    return "Not enough engagement data to identify clear voice patterns yet.";
+  }
+
+  const parts: string[] = [];
+  if (top.length > 0) {
+    parts.push(`Your audience responds best to ${top.join(" and ")}`);
+  }
+  if (bottom.length > 0) {
+    parts.push(`${top.length > 0 ? "with lower" : "Lower"} ${bottom.join(" and ")} tends to help`);
+  }
+
+  return parts.join(" ") + ".";
+}
+
 // Get voice dimension insights (engagement feedback loop)
 voiceRouter.get("/insights", async (req: AuthRequest, res) => {
   try {
-    const insights = await getVoiceInsights(req.userId!);
+    const raw = await getVoiceInsights(req.userId!);
 
-    if (!insights) {
+    if (!raw) {
       return res.status(200).json(
         success({
-          insights: null,
+          insights: [] as any[],
+          topPerforming: [] as string[],
+          underPerforming: [] as string[],
+          lastUpdated: null as string | null,
           status: "insufficient_data",
           message:
             "Need at least 10 posted drafts with engagement data to generate insights. Keep posting!",
@@ -440,14 +496,57 @@ voiceRouter.get("/insights", async (req: AuthRequest, res) => {
       );
     }
 
+    // Transform dimensionScores into the per-dimension response shape
+    const insights = raw.dimensionScores.map((d) => ({
+      dimension: dimensionLabel(d.dimension),
+      correlationScore: d.correlation,
+      sampleSize: raw.sampleSize,
+      trend: deriveTrend(d.impact, d.correlation),
+      recommendation: d.recommendation,
+    }));
+
+    const { topPerforming, underPerforming } = categoriseDimensions(raw.dimensionScores);
+
     res.json(
       success({
         insights,
+        topPerforming,
+        underPerforming,
+        lastUpdated: raw.computedAt,
         status: "ready",
       }),
     );
   } catch (err: any) {
     logger.error({ err: err.message }, "Failed to compute voice insights");
     res.status(500).json(error("Failed to compute voice insights"));
+  }
+});
+
+// Get a one-line AI-generated summary of voice insights
+voiceRouter.get("/insights/summary", async (req: AuthRequest, res) => {
+  try {
+    const raw = await getVoiceInsights(req.userId!);
+
+    if (!raw) {
+      return res.status(200).json(
+        success({
+          summary: "Not enough data yet. Keep posting to unlock voice insights!",
+          status: "insufficient_data",
+        }),
+      );
+    }
+
+    const summary = generateInsightsSummary(raw.dimensionScores);
+
+    res.json(
+      success({
+        summary,
+        status: "ready",
+        lastUpdated: raw.computedAt,
+      }),
+    );
+  } catch (err: any) {
+    logger.error({ err: err.message }, "Failed to generate insights summary");
+    res.status(500).json(error("Failed to generate insights summary"));
   }
 });
