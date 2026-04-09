@@ -444,3 +444,18 @@ model BlendedVoiceProfile {
 
   @@map("blended_voice_profiles")
 }
+
+model FeatureFlag {
+  id          String   @id @default(cuid())
+  key         String   @unique
+  name        String
+  description String?
+  enabled     Boolean  @default(false)
+  // Optional role gate — if set, only users with this role (or higher) see the flag.
+  // Values: "ANALYST", "MANAGER", "ADMIN", or null for all authenticated users.
+  rolloutRole String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("feature_flags")
+}
