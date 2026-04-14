@@ -69,7 +69,7 @@ export async function generateTweet(params: GenerateParams): Promise<GenerateRes
   return { content, confidence, predictedEngagement };
 }
 
-function computeConfidence(content: string, params: GenerateParams): number {
+export function computeConfidence(content: string, params: GenerateParams): number {
   let score = 0.7; // Base confidence
 
   // Within 280 chars = good
@@ -90,7 +90,7 @@ function computeConfidence(content: string, params: GenerateParams): number {
   return Math.min(Math.max(score, 0.1), 0.99);
 }
 
-function computeEngagement(content: string, params: GenerateParams): number {
+export function computeEngagement(content: string, params: GenerateParams): number {
   let base = 1200; // Base predicted impressions
 
   // Source type weight

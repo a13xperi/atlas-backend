@@ -165,8 +165,7 @@ function getSourceTypeInstruction(sourceType: string): string {
   }
 }
 
-export function buildTweetPrompt(params: PromptParams): { system: string; userMessage: string } {
-  const { voiceProfile, sourceContent, sourceType, blendVoices, feedback } = params;
+function buildVoiceDescription(voiceProfile: VoiceDimensions): string {
   const directness = toTenPointScale(voiceProfile.directness);
   const warmth = toTenPointScale(voiceProfile.warmth);
   const technicalDepth = toTenPointScale(voiceProfile.technicalDepth);
@@ -176,8 +175,7 @@ export function buildTweetPrompt(params: PromptParams): { system: string; userMe
   const socialPosture = toTenPointScale(voiceProfile.socialPosture);
   const selfPromotionalIntensity = toTenPointScale(voiceProfile.selfPromotionalIntensity);
 
-  // Build the voice description with emphasis on extreme values
-  const voiceDescription = [
+  return [
     emphasize(`- Humor (${voiceProfile.humor}/100): ${describeHumor(voiceProfile.humor)}`, voiceProfile.humor, 100),
     emphasize(`- Formality (${voiceProfile.formality}/100): ${describeFormality(voiceProfile.formality)}`, voiceProfile.formality, 100),
     emphasize(`- Brevity (${voiceProfile.brevity}/100): ${describeBrevity(voiceProfile.brevity)}`, voiceProfile.brevity, 100),
@@ -191,18 +189,64 @@ export function buildTweetPrompt(params: PromptParams): { system: string; userMe
     emphasize(`- Social posture (${socialPosture}/10): ${describeSocialPosture(socialPosture)}`, socialPosture, 10),
     emphasize(`- Self-promotional intensity (${selfPromotionalIntensity}/10): ${describeSelfPromotionalIntensity(selfPromotionalIntensity)}`, selfPromotionalIntensity, 10),
   ].join("\n");
+}
+
+function buildCommonSystemSections(params: PromptParams): string {
+  const { voiceProfile, blendVoices, feedback, researchContext, replyAngle, angleInstruction, recentDrafts } = params;
+  let sections = "";
+
+  if (voiceProfile.analysis && voiceProfile.analysis.trim().length > 0) {
+    sections += `\n\n## Voice Summary\n${voiceProfile.analysis.trim()}`;
+  }
+
+  if (blendVoices && blendVoices.length > 0) {
+    const blendDesc = blendVoices
+      .map((v) => `${v.percentage}% ${v.label}`)
+      .join(" + ");
+    sections += `\n\n## Voice Blend\nYour writing style is a blend of: ${blendDesc}. Channel the tonal qualities of each reference proportionally.`;
+  }
+
+  if (researchContext) {
+    sections += `\n\n## Research Context\n${researchContext}\nUse these facts to make your tweet more insightful and data-driven. Don't cite sources — just weave the knowledge in naturally.`;
+  }
+
+  if (replyAngle) {
+    const angleInstructions: Record<string, string> = {
+      Direct: "State your position clearly and firmly. No hedging.",
+      Curious: "Ask a thoughtful question that adds to the discussion. Show genuine interest.",
+      Concise: "Keep it short — one punchy line that lands. Maximum impact, minimum words.",
+    };
+    sections += `\n\n## Reply Angle\nApproach this as a "${replyAngle}" reply. ${angleInstructions[replyAngle] || ""}`;
+  }
+
+  if (angleInstruction) {
+    sections += `\n\n## Voice Variation\n${angleInstruction}`;
+  }
+
+  if (feedback) {
+    sections += `\n\n## Refinement Request\nThe user gave this feedback on a previous version: "${feedback}"\nAdjust your output based on this feedback while maintaining the voice profile.`;
+  }
+
+  if (recentDrafts && recentDrafts.length > 0) {
+    const draftList = recentDrafts
+      .map((d, i) => `${i + 1}. "${d.slice(0, 120)}${d.length > 120 ? "..." : ""}"`)
+      .join("\n");
+    sections += `\n\n## Avoid These Angles\nThe user's recent drafts (do NOT repeat the same framing, hook, or angle):\n${draftList}\n\nWrite something fresh — different opening, different perspective, different structural approach.`;
+  }
+
+  return sections;
+}
+
+export function buildTweetPrompt(params: PromptParams): { system: string; userMessage: string } {
+  const { voiceProfile, sourceContent, sourceType } = params;
+  const voiceDescription = buildVoiceDescription(voiceProfile);
 
   let system = `You are Atlas, a crypto analyst's tweet-crafting AI. You generate tweets styled to the user's voice profile.
 
 ## Voice Profile
 ${voiceDescription}`;
 
-  // Inject the calibration-generated natural language voice summary (if present).
-  // This gives the model a human-readable persona in addition to the numeric dimensions,
-  // which significantly improves voice fidelity on calibrated profiles.
-  if (voiceProfile.analysis && voiceProfile.analysis.trim().length > 0) {
-    system += `\n\n## Voice Summary\n${voiceProfile.analysis.trim()}`;
-  }
+  system += buildCommonSystemSections(params);
 
   system += `
 
@@ -214,49 +258,70 @@ ${voiceDescription}`;
 - Never use em dashes (—). Use a short hyphen (-) or restructure the sentence instead.
 - ${getSourceTypeInstruction(sourceType)}`;
 
-  // Add blend instructions if applicable
-  if (blendVoices && blendVoices.length > 0) {
-    const blendDesc = blendVoices
-      .map((v) => `${v.percentage}% ${v.label}`)
-      .join(" + ");
-    system += `\n\n## Voice Blend\nYour writing style is a blend of: ${blendDesc}. Channel the tonal qualities of each reference proportionally.`;
-  }
+  const sourceLabel = sourceType.replace("_", " ").toLowerCase();
+  const userMessage = `[${sourceLabel}]\n${sourceContent}`;
 
-  // Add research context if available (from OpenAI deep research)
-  if (params.researchContext) {
-    system += `\n\n## Research Context\n${params.researchContext}\nUse these facts to make your tweet more insightful and data-driven. Don't cite sources — just weave the knowledge in naturally.`;
-  }
+  return { system, userMessage };
+}
 
-  // Add reply angle if specified
-  if (params.replyAngle) {
-    const angleInstructions: Record<string, string> = {
-      Direct: "State your position clearly and firmly. No hedging.",
-      Curious: "Ask a thoughtful question that adds to the discussion. Show genuine interest.",
-      Concise: "Keep it short — one punchy line that lands. Maximum impact, minimum words.",
-    };
-    system += `\n\n## Reply Angle\nApproach this as a "${params.replyAngle}" reply. ${angleInstructions[params.replyAngle] || ""}`;
-  }
+export interface BatchAngle {
+  angle: string;
+  title: string;
+  summary: string;
+  keyQuote: string;
+}
 
-  // Add voice variation instruction for compare voices
-  if (params.angleInstruction) {
-    system += `\n\n## Voice Variation\n${params.angleInstruction}`;
-  }
+export interface BatchPromptParams {
+  voiceProfile: VoiceDimensions;
+  sourceContent: string;
+  sourceType: string;
+  angles: BatchAngle[];
+  blendVoices?: BlendVoice[];
+  researchContext?: string;
+  recentDrafts?: string[];
+  tone?: string;
+}
 
-  // Add feedback if this is a refinement
-  if (feedback) {
-    system += `\n\n## Refinement Request\nThe user gave this feedback on a previous version: "${feedback}"\nAdjust your output based on this feedback while maintaining the voice profile.`;
-  }
+export function buildBatchTweetPrompt(params: BatchPromptParams): { system: string; userMessage: string } {
+  const { voiceProfile, sourceContent, sourceType, angles, tone } = params;
+  const voiceDescription = buildVoiceDescription(voiceProfile);
 
-  // Inject recent drafts to prevent angle repetition
-  if (params.recentDrafts && params.recentDrafts.length > 0) {
-    const draftList = params.recentDrafts
-      .map((d, i) => `${i + 1}. "${d.slice(0, 120)}${d.length > 120 ? "..." : ""}"`)
-      .join("\n");
-    system += `\n\n## Avoid These Angles\nThe user's recent drafts (do NOT repeat the same framing, hook, or angle):\n${draftList}\n\nWrite something fresh — different opening, different perspective, different structural approach.`;
+  let system = `You are Atlas, a crypto analyst's tweet-crafting AI. You generate tweets styled to the user's voice profile.
+
+## Voice Profile
+${voiceDescription}`;
+
+  system += buildCommonSystemSections({
+    voiceProfile,
+    sourceContent,
+    sourceType,
+    blendVoices: params.blendVoices,
+    researchContext: params.researchContext,
+    recentDrafts: params.recentDrafts,
+  });
+
+  system += `
+
+## Rules
+- Output ONLY valid JSON. No explanations, no preamble, no markdown fences.
+- Return an array of exactly ${angles.length} objects, one per angle, in the same order as the angles listed below.
+- Each object must have: angle (string), tweet (string).
+- Each tweet must be within 280 characters. This is a hard limit.
+- No hashtags unless the voice style explicitly demands them (very casual + high humor).
+- Sound like a real person, not a bot. No corporate speak.
+- Never use em dashes (—). Use a short hyphen (-) or restructure the sentence instead.
+- ${getSourceTypeInstruction(sourceType)}`;
+
+  if (tone) {
+    system += `\nMatch a ${tone} tone while staying faithful to the voice profile.`;
   }
 
   const sourceLabel = sourceType.replace("_", " ").toLowerCase();
-  const userMessage = `[${sourceLabel}]\n${sourceContent}`;
+  const angleList = angles
+    .map((a, i) => `${i + 1}. [${a.title}]\n   Angle: ${a.angle}\n   Focus: ${a.summary}\n   Key quote: "${a.keyQuote}"`)
+    .join("\n\n");
+
+  const userMessage = `[${sourceLabel}]\n${sourceContent}\n\nGenerate ${angles.length} distinct tweets for these angles:\n\n${angleList}\n\nReturn JSON only:\n[\n  {"angle": "${angles[0]?.angle || "angle"}", "tweet": "..."},\n  ...\n]`;
 
   return { system, userMessage };
 }

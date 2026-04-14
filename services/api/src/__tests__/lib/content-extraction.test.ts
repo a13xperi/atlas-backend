@@ -86,14 +86,14 @@ describe("extractInsights", () => {
     expect(result).toHaveLength(3);
   });
 
-  it("defaults unknown angles to explainer", async () => {
+  it("defaults unknown angles to key finding", async () => {
     mockAIResponse(
       JSON.stringify([{ ...sampleInsights[0], angle: "unrecognized-angle" }]),
     );
 
     const result = await extractInsights("Content about token design and demand. ".repeat(5));
 
-    expect(result[0].angle).toBe("explainer");
+    expect(result[0].angle).toBe("key finding");
   });
 
   it("throws on short content", async () => {

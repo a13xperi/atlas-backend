@@ -1,13 +1,11 @@
 import { completeWith } from "./providers";
 
 export type InsightAngle =
+  | "key finding"
   | "contrarian take"
   | "data highlight"
   | "prediction"
-  | "practical advice"
-  | "narrative arc"
-  | "hot take"
-  | "explainer";
+  | "thread hook";
 
 export interface Insight {
   title: string;
@@ -21,13 +19,11 @@ interface ExtractInsightsOptions {
 }
 
 const VALID_ANGLES = new Set<InsightAngle>([
+  "key finding",
   "contrarian take",
   "data highlight",
   "prediction",
-  "practical advice",
-  "narrative arc",
-  "hot take",
-  "explainer",
+  "thread hook",
 ]);
 
 function clampLimit(limit?: number): number {
@@ -44,7 +40,7 @@ For each insight, provide:
 - title: a concise label (5-10 words)
 - summary: 1-2 sentences capturing the core point
 - keyQuote: the strongest sentence, claim, or data point supporting the insight (exact quote when possible, close paraphrase otherwise)
-- angle: one of "contrarian take", "data highlight", "prediction", "practical advice", "narrative arc", "hot take", "explainer"
+- angle: one of "key finding", "contrarian take", "data highlight", "prediction", "thread hook"
 
 Rules:
 - Each insight must be materially distinct.
@@ -98,7 +94,7 @@ function parseInsights(raw: string, limit: number): Insight[] {
       keyQuote: item.keyQuote.trim(),
       angle: VALID_ANGLES.has(item.angle as InsightAngle)
         ? (item.angle as InsightAngle)
-        : "explainer",
+        : "key finding",
     }))
     .filter((item) => item.title && item.summary && item.keyQuote)
     .slice(0, limit);

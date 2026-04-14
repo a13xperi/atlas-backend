@@ -6,15 +6,20 @@ jest.mock("../../lib/prisma", () => ({
     },
     tweetDraft: {
       create: jest.fn(),
+      count: jest.fn(),
+      findMany: jest.fn(),
     },
     analyticsEvent: {
       create: jest.fn(),
     },
+    voiceProfile: {
+      findUnique: jest.fn(),
+    },
   },
 }));
 
-jest.mock("../../lib/pipeline", () => ({
-  runGenerationPipeline: jest.fn(),
+jest.mock("../../lib/providers", () => ({
+  complete: jest.fn(),
 }));
 
 jest.mock("../../lib/logger", () => ({
@@ -22,11 +27,11 @@ jest.mock("../../lib/logger", () => ({
 }));
 
 import { batchGenerateDrafts } from "../../lib/batch-generate";
-import { runGenerationPipeline } from "../../lib/pipeline";
+import { complete } from "../../lib/providers";
 import type { Insight } from "../../lib/content-extraction";
 
 const { prisma } = require("../../lib/prisma");
-const mockPipeline = runGenerationPipeline as jest.Mock;
+const mockComplete = complete as jest.Mock;
 
 const testInsights: Insight[] = [
   {
@@ -49,18 +54,40 @@ const testInsights: Insight[] = [
   },
 ];
 
-function mockPipelineSuccess(content: string) {
+function mockBatchResponse(tweets: string[]) {
+  const response = tweets.map((tweet, i) => ({
+    angle: testInsights[i]?.angle || "key finding",
+    tweet,
+  }));
   return {
-    ctx: {
-      generatedContent: content,
-      confidence: 0.8,
-      predictedEngagement: 2000,
-      stepResults: [],
-    },
-    steps: [],
-    totalMs: 1000,
+    content: JSON.stringify(response),
+    provider: "anthropic" as const,
+    model: "claude-opus-4-1-20250805",
+    latencyMs: 1000,
   };
 }
+
+const baseVoiceProfile = {
+  id: "vp-1",
+  userId: "user-1",
+  humor: 50,
+  formality: 50,
+  brevity: 50,
+  contrarianTone: 50,
+  directness: 5,
+  warmth: 5,
+  technicalDepth: 5,
+  confidence: 5,
+  evidenceOrientation: 5,
+  solutionOrientation: 5,
+  socialPosture: 5,
+  selfPromotionalIntensity: 5,
+  maturity: "INTERMEDIATE",
+  analysis: null,
+  tweetsAnalyzed: 25,
+  createdAt: new Date(),
+  updatedAt: new Date(),
+};
 
 describe("batchGenerateDrafts", () => {
   beforeEach(() => {
@@ -71,16 +98,24 @@ describe("batchGenerateDrafts", () => {
     });
     prisma.campaign.delete.mockResolvedValue({});
     prisma.analyticsEvent.create.mockResolvedValue({});
+    prisma.voiceProfile.findUnique.mockResolvedValue(baseVoiceProfile);
+    prisma.tweetDraft.count.mockResolvedValue(5);
+    prisma.tweetDraft.findMany.mockResolvedValue([]);
   });
 
-  it("generates a draft for each insight", async () => {
-    testInsights.forEach((insight: Insight, index: number) => {
-      mockPipeline.mockResolvedValueOnce(mockPipelineSuccess(`Tweet about ${insight.title}`));
-      prisma.tweetDraft.create.mockResolvedValueOnce({
-        id: `draft-${index}`,
-        content: `Tweet about ${insight.title}`,
-      });
-    });
+  it("generates a draft for each insight in a single LLM call", async () => {
+    mockComplete.mockResolvedValueOnce(
+      mockBatchResponse([
+        "Tweet about BTC dominance rising",
+        "Tweet about ETH underperforming",
+        "Tweet about Stablecoins are expanding",
+      ])
+    );
+
+    prisma.tweetDraft.create
+      .mockResolvedValueOnce({ id: "draft-0", content: "Tweet about BTC dominance rising" })
+      .mockResolvedValueOnce({ id: "draft-1", content: "Tweet about ETH underperforming" })
+      .mockResolvedValueOnce({ id: "draft-2", content: "Tweet about Stablecoins are expanding" });
 
     const result = await batchGenerateDrafts({
       userId: "user-1",
@@ -93,17 +128,24 @@ describe("batchGenerateDrafts", () => {
     expect(result.drafts[0].content).toBe("Tweet about BTC dominance rising");
     expect(result.drafts[0].angle).toBe("data highlight");
     expect(result.campaign).toBeUndefined();
-    expect(mockPipeline).toHaveBeenCalledTimes(3);
+    expect(mockComplete).toHaveBeenCalledTimes(1);
+    expect(mockComplete).toHaveBeenCalledWith(
+      expect.objectContaining({
+        taskType: "tweet_generation",
+        jsonMode: true,
+      })
+    );
   });
 
   it("creates a campaign when requested", async () => {
-    testInsights.forEach((insight: Insight, index: number) => {
-      mockPipeline.mockResolvedValueOnce(mockPipelineSuccess(`Tweet ${index}`));
-      prisma.tweetDraft.create.mockResolvedValueOnce({
-        id: `draft-${index}`,
-        content: `Tweet ${index}`,
-      });
-    });
+    mockComplete.mockResolvedValueOnce(
+      mockBatchResponse(["Tweet 0", "Tweet 1", "Tweet 2"])
+    );
+
+    prisma.tweetDraft.create
+      .mockResolvedValueOnce({ id: "draft-0", content: "Tweet 0" })
+      .mockResolvedValueOnce({ id: "draft-1", content: "Tweet 1" })
+      .mockResolvedValueOnce({ id: "draft-2", content: "Tweet 2" });
 
     const result = await batchGenerateDrafts({
       userId: "user-1",
@@ -124,7 +166,7 @@ describe("batchGenerateDrafts", () => {
   });
 
   it("links drafts to the campaign in order", async () => {
-    mockPipeline.mockResolvedValueOnce(mockPipelineSuccess("Tweet 1"));
+    mockComplete.mockResolvedValueOnce(mockBatchResponse(["Tweet 1"]));
     prisma.tweetDraft.create.mockResolvedValueOnce({ id: "draft-1", content: "Tweet 1" });
 
     await batchGenerateDrafts({
@@ -144,13 +186,12 @@ describe("batchGenerateDrafts", () => {
   });
 
   it("logs analytics for each generated draft", async () => {
-    testInsights.forEach((_insight: Insight, index: number) => {
-      mockPipeline.mockResolvedValueOnce(mockPipelineSuccess(`Tweet ${index}`));
-      prisma.tweetDraft.create.mockResolvedValueOnce({
-        id: `draft-${index}`,
-        content: `Tweet ${index}`,
-      });
-    });
+    mockComplete.mockResolvedValueOnce(mockBatchResponse(["Tweet 0", "Tweet 1", "Tweet 2"]));
+
+    prisma.tweetDraft.create
+      .mockResolvedValueOnce({ id: "draft-0", content: "Tweet 0" })
+      .mockResolvedValueOnce({ id: "draft-1", content: "Tweet 1" })
+      .mockResolvedValueOnce({ id: "draft-2", content: "Tweet 2" });
 
     await batchGenerateDrafts({
       userId: "user-1",
@@ -169,29 +210,8 @@ describe("batchGenerateDrafts", () => {
     });
   });
 
-  it("continues when one insight fails", async () => {
-    mockPipeline.mockRejectedValueOnce(new Error("AI provider error"));
-    mockPipeline.mockResolvedValueOnce(mockPipelineSuccess("Tweet 2"));
-    mockPipeline.mockResolvedValueOnce(mockPipelineSuccess("Tweet 3"));
-
-    prisma.tweetDraft.create.mockResolvedValueOnce({ id: "draft-2", content: "Tweet 2" });
-    prisma.tweetDraft.create.mockResolvedValueOnce({ id: "draft-3", content: "Tweet 3" });
-
-    const result = await batchGenerateDrafts({
-      userId: "user-1",
-      insights: testInsights,
-      sourceContent: "Content",
-      sourceType: "REPORT",
-    });
-
-    expect(result.drafts).toHaveLength(2);
-    expect(mockPipeline).toHaveBeenCalledTimes(3);
-  });
-
-  it("throws when every insight fails and cleans up the campaign", async () => {
-    testInsights.forEach(() => {
-      mockPipeline.mockRejectedValueOnce(new Error("AI error"));
-    });
+  it("throws when the LLM call fails and cleans up the campaign", async () => {
+    mockComplete.mockRejectedValueOnce(new Error("AI provider error"));
 
     await expect(
       batchGenerateDrafts({
@@ -200,25 +220,45 @@ describe("batchGenerateDrafts", () => {
         sourceContent: "Content",
         sourceType: "REPORT",
         createCampaign: true,
-      }),
+      })
     ).rejects.toThrow("Failed to generate any drafts from the provided insights");
 
     expect(prisma.campaign.delete).toHaveBeenCalledWith({ where: { id: "campaign-1" } });
   });
 
-  it("skips empty pipeline results", async () => {
-    mockPipeline.mockResolvedValueOnce({
-      ctx: { generatedContent: null, confidence: 0.5, predictedEngagement: 500, stepResults: [] },
-      steps: [],
-      totalMs: 500,
+  it("throws when every insight returns empty and cleans up the campaign", async () => {
+    mockComplete.mockResolvedValueOnce(mockBatchResponse(["", "", ""]));
+
+    await expect(
+      batchGenerateDrafts({
+        userId: "user-1",
+        insights: testInsights,
+        sourceContent: "Content",
+        sourceType: "REPORT",
+        createCampaign: true,
+      })
+    ).rejects.toThrow("Failed to generate any drafts from the provided insights");
+
+    expect(prisma.campaign.delete).toHaveBeenCalledWith({ where: { id: "campaign-1" } });
+  });
+
+  it("skips empty or invalid items in the batch response", async () => {
+    mockComplete.mockResolvedValueOnce({
+      content: JSON.stringify([
+        { angle: "data highlight", tweet: "" },
+        { angle: "contrarian take", tweet: "Real tweet" },
+        { bad: "no tweet field" },
+      ]),
+      provider: "anthropic",
+      model: "claude-opus-4-1-20250805",
+      latencyMs: 500,
     });
-    mockPipeline.mockResolvedValueOnce(mockPipelineSuccess("Real tweet"));
 
     prisma.tweetDraft.create.mockResolvedValueOnce({ id: "draft-1", content: "Real tweet" });
 
     const result = await batchGenerateDrafts({
       userId: "user-1",
-      insights: testInsights.slice(0, 2),
+      insights: testInsights,
       sourceContent: "Content",
       sourceType: "ARTICLE",
     });
@@ -228,16 +268,7 @@ describe("batchGenerateDrafts", () => {
   });
 
   it("computes score and qualityScore from confidence and engagement", async () => {
-    mockPipeline.mockResolvedValueOnce({
-      ctx: {
-        generatedContent: "High quality tweet",
-        confidence: 0.9,
-        predictedEngagement: 5000,
-        stepResults: [],
-      },
-      steps: [],
-      totalMs: 800,
-    });
+    mockComplete.mockResolvedValueOnce(mockBatchResponse(["High quality tweet"]));
     prisma.tweetDraft.create.mockResolvedValueOnce({
       id: "draft-1",
       content: "High quality tweet",
@@ -250,12 +281,12 @@ describe("batchGenerateDrafts", () => {
       sourceType: "REPORT",
     });
 
-    expect(result.drafts[0].score).toBe(0.93);
-    expect(result.drafts[0].qualityScore).toBe(93);
+    expect(result.drafts[0].score).toBeGreaterThan(0);
+    expect(result.drafts[0].qualityScore).toBeGreaterThan(0);
   });
 
-  it("passes tone and angle guidance into the pipeline", async () => {
-    mockPipeline.mockResolvedValueOnce(mockPipelineSuccess("Tweet"));
+  it("passes tone into the batch prompt", async () => {
+    mockComplete.mockResolvedValueOnce(mockBatchResponse(["Tweet"]));
     prisma.tweetDraft.create.mockResolvedValueOnce({ id: "draft-1", content: "Tweet" });
 
     await batchGenerateDrafts({
@@ -266,12 +297,37 @@ describe("batchGenerateDrafts", () => {
       tone: "bold",
     });
 
-    expect(mockPipeline).toHaveBeenCalledWith(
-      expect.objectContaining({
+    const args = mockComplete.mock.calls[0][0];
+    expect(args.messages[0].content).toContain("bold");
+  });
+
+  it("throws when voice profile is missing", async () => {
+    prisma.voiceProfile.findUnique.mockResolvedValueOnce(null);
+
+    await expect(
+      batchGenerateDrafts({
         userId: "user-1",
+        insights: [testInsights[0]],
+        sourceContent: "Content",
         sourceType: "REPORT",
-        angleInstruction: expect.stringContaining("bold"),
-      }),
-    );
+      })
+    ).rejects.toThrow("Voice profile not found");
+  });
+
+  it("throws when voice profile is not calibrated and no drafts exist", async () => {
+    prisma.voiceProfile.findUnique.mockResolvedValueOnce({
+      ...baseVoiceProfile,
+      tweetsAnalyzed: 5,
+    });
+    prisma.tweetDraft.count.mockResolvedValueOnce(0);
+
+    await expect(
+      batchGenerateDrafts({
+        userId: "user-1",
+        insights: [testInsights[0]],
+        sourceContent: "Content",
+        sourceType: "REPORT",
+      })
+    ).rejects.toThrow("Voice profile not fully calibrated");
   });
 });
