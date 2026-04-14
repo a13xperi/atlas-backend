@@ -544,6 +544,7 @@ const calibrateSchema = z.object({
 voiceRouter.post("/calibrate", async (req: AuthRequest, res) => {
   try {
     const body = calibrateSchema.parse(req.body);
+    const userId = req.userId!;
     const normalizedHandle = normalizeReferenceHandle(body.handle);
 
     // Fetch tweets from Twitter/X
@@ -561,14 +562,19 @@ voiceRouter.post("/calibrate", async (req: AuthRequest, res) => {
     const dimensionData = buildVoiceProfileUpdate(calibration);
 
     const profile = await prisma.voiceProfile.upsert({
-      where: { userId: req.userId! },
+      where: { userId },
       update: dimensionData,
-      create: { userId: req.userId!, ...dimensionData },
+      create: { userId, ...dimensionData },
     });
 
     // Log analytics
     await prisma.analyticsEvent.create({
-      data: { userId: req.userId!, type: "VOICE_REFINEMENT" },
+      data: { userId, type: "VOICE_REFINEMENT" },
+    });
+
+    await prisma.user.update({
+      where: { id: userId },
+      data: { xAvatarUrl: twitterUser.profile_image_url ?? null },
     });
 
     res.json(success({
