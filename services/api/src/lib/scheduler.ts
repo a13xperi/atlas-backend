@@ -6,6 +6,8 @@
 import { prisma } from "./prisma";
 import { logger } from "./logger";
 import { runScheduledBackupIfDue } from "./backup";
+import { config } from "./config";
+import { runTrendingScanForUser } from "../routes/trending";
 import {
   buildTokenWrite,
   readAccessToken,
@@ -189,17 +191,53 @@ async function fetchPostedDraftMetrics(): Promise<{ updated: number; failed: num
   return { updated, failed };
 }
 
+// --- Alert Scan Auto-Fire ---
+
+const ALERT_SCAN_INTERVAL_MS = config.ALERT_SCAN_INTERVAL_MIN * 60_000;
+
+async function processAlertScans(): Promise<{ usersScanned: number; alertsCreated: number; errors: number }> {
+  // Find all users with at least one active alert subscription
+  const subs = await prisma.alertSubscription.findMany({
+    where: { isActive: true },
+    select: { userId: true },
+    distinct: ["userId"],
+  });
+
+  if (subs.length === 0) return { usersScanned: 0, alertsCreated: 0, errors: 0 };
+
+  let usersScanned = 0;
+  let alertsCreated = 0;
+  let errors = 0;
+
+  for (const { userId } of subs) {
+    try {
+      const { alerts, monitorAlerts } = await runTrendingScanForUser(userId);
+      usersScanned++;
+      alertsCreated += alerts.length + monitorAlerts.length;
+    } catch (err: any) {
+      errors++;
+      logger.error({ err: err.message, userId }, "Alert scan failed for user");
+    }
+  }
+
+  return { usersScanned, alertsCreated, errors };
+}
+
 // Export for use in the manual endpoint
 export { fetchPostedDraftMetrics };
 
 let intervalId: ReturnType<typeof setInterval> | null = null;
 let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
 let backupIntervalId: ReturnType<typeof setInterval> | null = null;
+let alertIntervalId: ReturnType<typeof setInterval> | null = null;
 
 export function startScheduler(): void {
   if (intervalId) return; // Already running
 
-  logger.info("Starting draft scheduler (60s interval) + metrics fetcher (15m interval) + backup scheduler (60s interval)");
+  logger.info(
+    "Starting draft scheduler (60s) + metrics fetcher (15m) + backup scheduler (60s) + alert scanner (" +
+      `${config.ALERT_SCAN_INTERVAL_MIN}m)`
+  );
 
   intervalId = setInterval(async () => {
     try {
@@ -241,6 +279,18 @@ export function startScheduler(): void {
     }
   }, POLL_INTERVAL_MS);
 
+  alertIntervalId = setInterval(async () => {
+    try {
+      const result = await processAlertScans();
+      logger.info(
+        { usersScanned: result.usersScanned, alertsCreated: result.alertsCreated, errors: result.errors },
+        "Alert scan cycle complete"
+      );
+    } catch (err: any) {
+      logger.error({ err: err.message }, "Alert scan cycle failed");
+    }
+  }, ALERT_SCAN_INTERVAL_MS);
+
   // Run once immediately on startup
   void processScheduledDrafts().catch((err) => {
     logger.error({ err: err.message }, "Initial scheduler run failed");
@@ -254,11 +304,18 @@ export function startScheduler(): void {
   void runScheduledBackupIfDue().catch((err) => {
     logger.error({ err: err.message }, "Initial backup scheduler check failed");
   });
+  // Delay initial alert scan by 15s to avoid startup burst
+  setTimeout(() => {
+    void processAlertScans().catch((err) => {
+      logger.error({ err: err.message }, "Initial alert scan failed");
+    });
+  }, 15_000);
 }
 
 export function stopScheduler(): void {
   if (intervalId) { clearInterval(intervalId); intervalId = null; }
   if (metricsIntervalId) { clearInterval(metricsIntervalId); metricsIntervalId = null; }
   if (backupIntervalId) { clearInterval(backupIntervalId); backupIntervalId = null; }
+  if (alertIntervalId) { clearInterval(alertIntervalId); alertIntervalId = null; }
   logger.info("Schedulers stopped");
 }

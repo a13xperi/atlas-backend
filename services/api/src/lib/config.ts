@@ -84,6 +84,9 @@ const envSchema = z.object({
   // Backup — local logical dumps
   BACKUP_LOCAL_DIR: z.string().optional().default("./backups"),
   BACKUP_RETENTION_DAYS: z.coerce.number().optional().default(7),
+
+  // Alert scan interval in minutes (background scheduler)
+  ALERT_SCAN_INTERVAL_MIN: z.coerce.number().int().positive().default(10),
 });
 
 type Env = z.infer<typeof envSchema>;

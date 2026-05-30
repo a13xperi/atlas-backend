@@ -195,7 +195,7 @@ describe("DELETE /api/alerts/subscriptions/:id", () => {
 });
 
 describe("GET /api/alerts/feed", () => {
-  it("returns recent alerts", async () => {
+  it("returns recent alerts in chronological order", async () => {
     const alerts = [{ id: "a-1", title: "BTC Alert", createdAt: new Date() }];
     (mockPrisma.alert.findMany as jest.Mock).mockResolvedValueOnce(alerts);
 
@@ -203,7 +203,7 @@ describe("GET /api/alerts/feed", () => {
     expect(res.status).toBe(200);
     expect(res.body.data.alerts).toHaveLength(1);
     expect(mockPrisma.alert.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({ take: 20, skip: 0 })
+      expect.objectContaining({ take: 20, skip: 0, orderBy: { createdAt: "desc" } })
     );
   });
 
