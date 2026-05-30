@@ -47,6 +47,7 @@ const mockPreference = {
   id: "pref-1",
   userId: "user-123",
   deliveryTime: "08:00",
+  timezone: "UTC",
   topics: ["BTC", "ETH"],
   sources: ["REPORT", "TWEET"],
   channel: "PORTAL",

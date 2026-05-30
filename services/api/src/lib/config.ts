@@ -84,6 +84,9 @@ const envSchema = z.object({
   // Backup — local logical dumps
   BACKUP_LOCAL_DIR: z.string().optional().default("./backups"),
   BACKUP_RETENTION_DAYS: z.coerce.number().optional().default(7),
+
+  // Briefing auto-delivery cron
+  BRIEFING_CRON_ENABLED: z.enum(["true", "false"]).default("true"),
 });
 
 type Env = z.infer<typeof envSchema>;

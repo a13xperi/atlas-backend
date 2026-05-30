@@ -12,6 +12,9 @@ import {
   readRefreshToken,
   TOKEN_READ_SELECT,
 } from "./crypto";
+import { generateBriefingForUser } from "./briefing";
+import { deliverBriefing } from "./briefingDelivery";
+import { config } from "./config";
 
 const POLL_INTERVAL_MS = 60_000; // Check every minute
 
@@ -192,14 +195,136 @@ async function fetchPostedDraftMetrics(): Promise<{ updated: number; failed: num
 // Export for use in the manual endpoint
 export { fetchPostedDraftMetrics };
 
+// --- Scheduled Briefing Delivery ---
+
+/**
+ * Get the current HH:MM in a given IANA timezone.
+ */
+function getLocalTimeHHMM(timezone: string): string {
+  const now = new Date();
+  const parts = new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: timezone,
+  }).formatToParts(now);
+  const hour = parts.find((p) => p.type === "hour")?.value ?? "00";
+  const minute = parts.find((p) => p.type === "minute")?.value ?? "00";
+  return `${hour}:${minute}`;
+}
+
+/**
+ * Get the start of today in a given IANA timezone (as a UTC Date).
+ */
+function getStartOfDayInTZ(timezone: string): Date {
+  const now = new Date();
+  const dateStr = new Intl.DateTimeFormat("en-US", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    timeZone: timezone,
+  }).format(now);
+  // dateStr is like "04/14/2026" in en-US
+  const [m, d, y] = dateStr.split("/");
+  return new Date(Date.UTC(Number(y), Number(m) - 1, Number(d), 0, 0, 0));
+}
+
+async function processScheduledBriefings(): Promise<{ delivered: number; skipped: number; failed: number }> {
+  let delivered = 0;
+  let skipped = 0;
+  let failed = 0;
+
+  // Fetch all active preferences
+  const preferences = await prisma.briefingPreference.findMany({
+    include: { user: { select: { id: true } } },
+  });
+
+  if (preferences.length === 0) return { delivered, skipped, failed };
+
+  // Group by local time so we only compute HH:MM once per distinct timezone
+  const tzToHHMM = new Map<string, string>();
+  for (const pref of preferences) {
+    if (!tzToHHMM.has(pref.timezone)) {
+      tzToHHMM.set(pref.timezone, getLocalTimeHHMM(pref.timezone));
+    }
+  }
+
+  const duePreferences = preferences.filter((pref) => {
+    const localHHMM = tzToHHMM.get(pref.timezone);
+    // deliveryTime is stored as "HH:MM"
+    return localHHMM === pref.deliveryTime;
+  });
+
+  if (duePreferences.length === 0) return { delivered, skipped, failed };
+
+  // Check existing deliveries today to avoid duplicates
+  const startOfTodayByTz = new Map<string, Date>();
+  for (const pref of duePreferences) {
+    if (!startOfTodayByTz.has(pref.timezone)) {
+      startOfTodayByTz.set(pref.timezone, getStartOfDayInTZ(pref.timezone));
+    }
+  }
+
+  for (const pref of duePreferences) {
+    try {
+      const startOfToday = startOfTodayByTz.get(pref.timezone)!;
+      const alreadyDelivered = await prisma.briefingDelivery.findFirst({
+        where: {
+          userId: pref.userId,
+          deliveredAt: { gte: startOfToday },
+        },
+      });
+
+      if (alreadyDelivered) {
+        skipped++;
+        continue;
+      }
+
+      const briefing = await generateBriefingForUser(pref.userId, {
+        briefType: "morning",
+        topics: pref.topics,
+        sources: pref.sources,
+      });
+
+      const ok = await deliverBriefing(
+        { id: briefing.id, userId: briefing.userId, title: briefing.title, summary: briefing.summary },
+        pref.channel,
+      );
+
+      await prisma.briefingDelivery.create({
+        data: {
+          userId: pref.userId,
+          briefingId: briefing.id,
+          channel: pref.channel,
+          deliveredAt: new Date(),
+        },
+      });
+
+      if (ok) {
+        delivered++;
+      } else {
+        // Delivery was attempted but channel handoff failed (e.g. no Telegram linked).
+        // We still count it as delivered to the portal since the Briefing row exists.
+        delivered++;
+      }
+    } catch (err: any) {
+      logger.error({ err: err.message, userId: pref.userId }, "Failed to deliver scheduled briefing");
+      failed++;
+    }
+  }
+
+  return { delivered, skipped, failed };
+}
+
 let intervalId: ReturnType<typeof setInterval> | null = null;
 let metricsIntervalId: ReturnType<typeof setInterval> | null = null;
 let backupIntervalId: ReturnType<typeof setInterval> | null = null;
+let briefingIntervalId: ReturnType<typeof setInterval> | null = null;
 
 export function startScheduler(): void {
   if (intervalId) return; // Already running
 
-  logger.info("Starting draft scheduler (60s interval) + metrics fetcher (15m interval) + backup scheduler (60s interval)");
+  logger.info("Starting draft scheduler (60s interval) + metrics fetcher (15m interval) + backup scheduler (60s interval) + briefing scheduler (60s interval)");
 
   intervalId = setInterval(async () => {
     try {
@@ -254,11 +379,32 @@ export function startScheduler(): void {
   void runScheduledBackupIfDue().catch((err) => {
     logger.error({ err: err.message }, "Initial backup scheduler check failed");
   });
+
+  briefingIntervalId = setInterval(async () => {
+    if (config.BRIEFING_CRON_ENABLED !== "true") return;
+    try {
+      const result = await processScheduledBriefings();
+      if (result.delivered > 0 || result.skipped > 0 || result.failed > 0) {
+        logger.info(result, "Briefing scheduler cycle complete");
+      }
+    } catch (err: any) {
+      logger.error({ err: err.message }, "Briefing scheduler cycle failed");
+    }
+  }, POLL_INTERVAL_MS);
+
+  // Delay initial briefing run by 10s to avoid startup burst
+  setTimeout(() => {
+    if (config.BRIEFING_CRON_ENABLED !== "true") return;
+    void processScheduledBriefings().catch((err) => {
+      logger.error({ err: err.message }, "Initial briefing scheduler run failed");
+    });
+  }, 10_000);
 }
 
 export function stopScheduler(): void {
   if (intervalId) { clearInterval(intervalId); intervalId = null; }
   if (metricsIntervalId) { clearInterval(metricsIntervalId); metricsIntervalId = null; }
   if (backupIntervalId) { clearInterval(backupIntervalId); backupIntervalId = null; }
+  if (briefingIntervalId) { clearInterval(briefingIntervalId); briefingIntervalId = null; }
   logger.info("Schedulers stopped");
 }

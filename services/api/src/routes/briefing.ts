@@ -4,15 +4,15 @@ import { prisma } from "../lib/prisma";
 import { error, success } from "../lib/response";
 import { validationFailResponse } from "../lib/schemas";
 import { authenticate, AuthRequest } from "../middleware/auth";
-import { routeCompletion } from "../lib/providers/router";
 import { logger } from "../lib/logger";
-import { withTimeout } from "../lib/timeout";
+import { generateBriefingForUser } from "../lib/briefing";
 
 const briefingRouter = Router();
 briefingRouter.use(authenticate);
 
 const briefingPreferencesSchema = z.object({
   deliveryTime: z.string(),
+  timezone: z.string().optional(),
   topics: z.array(z.string()),
   sources: z.array(z.string()),
   channel: z.string(),
@@ -39,12 +39,14 @@ briefingRouter.put("/preferences", async (req: AuthRequest, res) => {
       create: {
         userId: req.userId!,
         deliveryTime: body.deliveryTime,
+        timezone: body.timezone,
         topics: body.topics,
         sources: body.sources,
         channel: body.channel,
       },
       update: {
         deliveryTime: body.deliveryTime,
+        timezone: body.timezone,
         topics: body.topics,
         sources: body.sources,
         channel: body.channel,
@@ -76,25 +78,6 @@ briefingRouter.get("/history", async (req: AuthRequest, res) => {
 
 // ── Generate Briefing ───────────────────────────────────────────
 
-const BRIEF_TYPE_PROMPTS: Record<string, { titlePrefix: string; focus: string }> = {
-  morning: {
-    titlePrefix: "Morning Brief",
-    focus: "Generate a concise daily intelligence digest covering the latest developments.",
-  },
-  sector: {
-    titlePrefix: "Sector Deep Dive",
-    focus: "Generate a focused deep dive on one specific sector. Pick the most active sector from the topics list and go deep — on-chain metrics, protocol updates, governance votes, key figures.",
-  },
-  alpha: {
-    titlePrefix: "Alpha Scan",
-    focus: "Generate an alpha-focused scan. Find opportunities others are missing. Contrarian takes, undervalued narratives, emerging trends before they hit CT. Every bullet should be actionable.",
-  },
-  competitor: {
-    titlePrefix: "Competitor Watch",
-    focus: "Generate a competitor intelligence brief. What are the top CT accounts posting about? What narratives are gaining traction? What angles are underserved? Help the analyst find their unique take.",
-  },
-};
-
 const generateBriefingSchema = z
   .object({
     briefType: z.enum(["morning", "sector", "alpha", "competitor"]).optional(),
@@ -107,97 +90,15 @@ briefingRouter.post("/generate", async (req: AuthRequest, res) => {
     return res.status(400).json(validationFailResponse(parsed.error));
   }
   try {
-    const briefType = parsed.data.briefType ?? "morning";
-    const typeConfig = BRIEF_TYPE_PROMPTS[briefType];
-
     const preferences = await prisma.briefingPreference.findUnique({
       where: { userId: req.userId! },
     });
 
-    const topics = preferences?.topics ?? ["DeFi", "Macro"];
-    const sources = preferences?.sources ?? ["X/Twitter", "News"];
-
-    const today = new Date().toLocaleDateString("en-US", {
-      weekday: "long",
-      year: "numeric",
-      month: "long",
-      day: "numeric",
+    const briefing = await generateBriefingForUser(req.userId!, {
+      briefType: parsed.data.briefType,
+      topics: preferences?.topics,
+      sources: preferences?.sources,
     });
-
-    const systemPrompt = `You are Atlas's briefing engine for crypto analysts.
-${typeConfig.focus}
-
-Output JSON with this exact structure:
-{
-  "title": "${typeConfig.titlePrefix} — [Day, Month Date]",
-  "summary": "2-3 sentence executive summary of what matters today",
-  "sections": [
-    {
-      "heading": "Section name",
-      "emoji": "single emoji",
-      "bullets": ["bullet 1", "bullet 2", "bullet 3"]
-    }
-  ]
-}
-
-Rules:
-- 3-5 sections max
-- 2-4 bullets per section
-- Each bullet under 30 words
-- Be specific — name projects, protocols, people
-- Include actionable intel ("watch for...", "key level at...")
-- Contrarian takes welcome
-- No fluff, no disclaimers`;
-
-    const userMessage = `Generate a ${typeConfig.titlePrefix.toLowerCase()} for ${today}.
-Topics: ${topics.join(", ")}
-Sources: ${sources.join(", ")}
-
-Make it specific and actionable. Include at least one contrarian take.`;
-
-    // Briefing generation can route through Anthropic, so Railway deploys need
-    // RAILWAY_SERVICE_TIMEOUT=90000 even though this handler keeps a shorter app timeout.
-    const response = await withTimeout(
-      routeCompletion({
-        taskType: "research",
-        maxTokens: 800,
-        temperature: 0.7,
-        messages: [
-          { role: "system", content: systemPrompt },
-          { role: "user", content: userMessage },
-        ],
-      }),
-      15_000,
-      "briefing-generate",
-    );
-
-    let briefingData: { title: string; summary: string; sections: any[] };
-    try {
-      const jsonMatch = response.content.match(/\{[\s\S]*\}/);
-      briefingData = JSON.parse(jsonMatch?.[0] ?? response.content);
-    } catch {
-      briefingData = {
-        title: `Morning Brief — ${today}`,
-        summary: response.content.slice(0, 200),
-        sections: [{ heading: "Today's Intel", emoji: "📊", bullets: [response.content.slice(0, 100)] }],
-      };
-    }
-
-    const briefing = await prisma.briefing.create({
-      data: {
-        userId: req.userId!,
-        title: briefingData.title,
-        summary: briefingData.summary,
-        sections: briefingData.sections,
-        topics,
-        sources,
-      },
-    });
-
-    logger.info(
-      { userId: req.userId, provider: response.provider, latencyMs: response.latencyMs },
-      "Briefing generated",
-    );
 
     res.json(success({ briefing }));
   } catch (err: any) {

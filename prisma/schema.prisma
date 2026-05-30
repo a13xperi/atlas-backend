@@ -50,6 +50,7 @@ model User {
   alerts            Alert[]
   briefingPreference BriefingPreference?
   briefings          Briefing[]
+  briefingDeliveries BriefingDelivery[]
   nlpMonitors       NlpMonitor[]
   campaigns         Campaign[]
   voiceDimensionInsight VoiceDimensionInsight?
@@ -393,6 +394,7 @@ model BriefingPreference {
   id           String   @id @default(cuid())
   userId       String   @unique
   deliveryTime String   @default("08:00")
+  timezone     String   @default("UTC")
   topics       String[]
   sources      String[]
   channel      String   @default("PORTAL")
@@ -415,6 +417,20 @@ model Briefing {
 
   @@index([userId, createdAt])
   @@map("briefings")
+}
+
+model BriefingDelivery {
+  id          String   @id @default(cuid())
+  userId      String
+  briefingId  String?
+  channel     String
+  deliveredAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, deliveredAt])
+  @@map("briefing_deliveries")
 }
 
 model GeneratedImage {
